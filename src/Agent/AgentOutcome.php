@@ -18,6 +18,9 @@ final readonly class AgentOutcome
 
     public const ITERATION_LIMIT = 'iteration_limit';
 
+    /** The turn stopped at its time limit; content is the time-limit line. */
+    public const TIME_LIMIT = 'time_limit';
+
     public const CAP_REACHED = 'cap_reached';
 
     public const UNAVAILABLE = 'unavailable';

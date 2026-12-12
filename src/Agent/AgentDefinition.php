@@ -56,6 +56,18 @@ abstract class AgentDefinition
         return max(1, (int) config('ai.agent.max_iterations', 10));
     }
 
+    /**
+     * Wall-clock seconds one turn may take before the loop stops itself
+     * (see Agent). Null or 0 is no limit. An agent answering inside a web
+     * request should stay a few seconds under the server's own limit.
+     */
+    public function timeBudgetSeconds(): ?float
+    {
+        $seconds = (float) config('ai.agent.time_budget_seconds', 0);
+
+        return $seconds > 0 ? $seconds : null;
+    }
+
     public function historyWindow(): int
     {
         return max(1, (int) config('ai.agent.history_window', 40));
@@ -179,6 +191,15 @@ abstract class AgentDefinition
     public function iterationLimitMessage(): string
     {
         return 'The assistant hit its per-message tool limit before finishing. Try a more specific question.';
+    }
+
+    /**
+     * Shown as the reply when the turn stops at its time limit. The next
+     * message carries on from what the turn got done.
+     */
+    public function timeLimitMessage(): string
+    {
+        return "This is taking longer than expected, so I stopped here. Ask me again and I'll pick up where I left off.";
     }
 
     public function unavailableMessage(): string

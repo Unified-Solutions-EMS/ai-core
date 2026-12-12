@@ -7,8 +7,10 @@ namespace Unified\AiCore\Agent;
 use Illuminate\Support\Facades\Log;
 use LogicException;
 use Throwable;
+use Unified\AiCore\Client\AiException;
 use Unified\AiCore\Client\ChatCompletion;
 use Unified\AiCore\Client\OpenAiClient;
+use Unified\AiCore\Client\ToolCall;
 use Unified\AiCore\Ledger\Run;
 use Unified\AiCore\Ledger\RunRecorder;
 use Unified\AiCore\Ledger\RunStatus;
@@ -35,6 +37,23 @@ use Unified\AiCore\Usage\UsageScope;
  *   {type: message, content}
  *   {type: error, message}
  *
+ * Time limit: a definition with a timeBudgetSeconds() (or a caller passing
+ * a TurnDeadline, so several runs in one request share one clock) stops
+ * the turn before a model call or tool call that would not finish in
+ * time. The turn then ends like an answer: timeLimitMessage() is recorded
+ * as the assistant's reply and emitted as a message, tool calls the model
+ * asked for but that were not started get a "not run" result (so the
+ * stored history stays valid and the next message carries on from it),
+ * and the run is finished as incomplete. While the turn runs the deadline
+ * is TurnDeadline::current(), which caps the OpenAI client's timeouts.
+ *
+ * Repeated calls: a tool called again in the same turn with the same
+ * arguments is not run again; the model gets the earlier result with a
+ * note saying so. Failed results are not reused, a write tool that runs
+ * clears what is remembered (it may change what a read returns), and a
+ * tool marked AlwaysRuns (its answer depends on the turn so far) always
+ * runs.
+ *
  * WriteTools are never executed by default: the call becomes a
  * PlannedChange on the outcome. Only a definition that returns true from
  * allowDirectWrites() runs them, and never in plan mode, in a replay
@@ -52,6 +71,10 @@ use Unified\AiCore\Usage\UsageScope;
  */
 class Agent
 {
+    public const NOT_RUN = 'Not run: this reply ran out of time before it started. Call the tool again if the result is still needed.';
+
+    public const REPEATED_CALL = 'This is the same call, with the same details, as one made earlier in this reply, so it was not run again. This is the result of that earlier call.';
+
     public function __construct(
         private readonly OpenAiClient $client,
         private readonly RunRecorder $recorder,
@@ -70,10 +93,16 @@ class Agent
         ?callable $emit = null,
         bool $planMode = false,
         ?Proposal $proposal = null,
+        ?TurnDeadline $deadline = null,
     ): AgentOutcome {
+        $deadline ??= TurnDeadline::start($definition->timeBudgetSeconds());
+
         return UsageScope::within(
             $this->usageScope($definition, $context),
-            fn (): AgentOutcome => $this->runScoped($definition, $context, $input, $conversation, $emit, $planMode, $proposal),
+            fn (): AgentOutcome => TurnDeadline::within(
+                $deadline,
+                fn (): AgentOutcome => $this->runScoped($definition, $context, $input, $conversation, $emit, $planMode, $proposal, $deadline),
+            ),
         );
     }
 
@@ -107,6 +136,7 @@ class Agent
         ?callable $emit,
         bool $planMode,
         ?Proposal $proposal,
+        ?TurnDeadline $deadline,
     ): AgentOutcome {
         $this->assertRunnable($definition, $context, $proposal);
 
@@ -160,18 +190,45 @@ class Agent
         $promptTokens = 0;
         $completionTokens = 0;
 
+        /** @var array<string, array<string, mixed>> $earlier successful results this turn, by call */
+        $earlier = [];
+        $outOfTime = function () use ($definition, $conversation, $run, &$planned, &$promptTokens, &$completionTokens, $sop, $emit, $deadline): AgentOutcome {
+            return $this->outOfTime($definition, $conversation, $run, $planned, $promptTokens, $completionTokens, $sop, $emit, $deadline);
+        };
+
         try {
             for ($iteration = 0; $iteration < $definition->maxIterations(); $iteration++) {
                 if ($iteration > 0 && $definition instanceof RefreshesTools) {
                     $tools = $this->indexTools($definition->tools($toolContext));
                 }
 
-                $completion = $this->client->chat(
-                    messages: $messages,
-                    tools: $this->toolDefinitions($tools),
-                    model: $definition->model(),
-                    reasoningEffort: $definition->reasoningEffort(),
-                );
+                if ($deadline !== null && ! $deadline->allowsModelCall()) {
+                    return $outOfTime();
+                }
+
+                $started = $deadline?->now();
+
+                try {
+                    $completion = $this->client->chat(
+                        messages: $messages,
+                        tools: $this->toolDefinitions($tools),
+                        model: $definition->model(),
+                        reasoningEffort: $definition->reasoningEffort(),
+                    );
+                } catch (AiException $e) {
+                    // The client's timeout was cut to the time left, so a
+                    // model call that ran into the deadline ends the turn
+                    // like any other time stop rather than as a failure.
+                    if ($deadline !== null && $e->reason === AiException::TIMED_OUT && ! $deadline->allowsModelCall()) {
+                        return $outOfTime();
+                    }
+
+                    throw $e;
+                }
+
+                if ($deadline !== null && $started !== null) {
+                    $deadline->recordModelCall($deadline->now() - $started);
+                }
 
                 $promptTokens += $completion->promptTokens;
                 $completionTokens += $completion->completionTokens;
@@ -192,12 +249,38 @@ class Agent
                     'tool_calls' => $toolCalls,
                 ];
 
-                foreach ($completion->toolCalls as $call) {
+                foreach ($completion->toolCalls as $index => $call) {
+                    if ($deadline !== null && ! $deadline->allowsToolCall($call->name)) {
+                        $this->recordNotRun(array_slice($completion->toolCalls, $index), $conversation, $run);
+
+                        return $outOfTime();
+                    }
+
                     $args = $call->args();
+                    $key = self::callKey($call->name, $args);
 
                     $emit(['type' => 'tool_call', 'name' => $call->name, 'label' => $definition->toolLabel($call->name, $args)]);
 
-                    $result = $this->executeTool($definition, $tools[$call->name] ?? null, $call->name, $args, $toolContext, $directWrites, $planned);
+                    $tool = $tools[$call->name] ?? null;
+
+                    if (isset($earlier[$key]) && ! $tool instanceof AlwaysRuns) {
+                        $result = new ToolResult([...$earlier[$key], 'repeated_call' => self::REPEATED_CALL]);
+                    } else {
+                        $started = $deadline?->now();
+                        $result = $this->executeTool($definition, $tool, $call->name, $args, $toolContext, $directWrites, $planned);
+
+                        if ($deadline !== null && $started !== null) {
+                            $deadline->recordToolCall($call->name, $deadline->now() - $started);
+                        }
+
+                        if ($tool instanceof WriteTool && $directWrites) {
+                            $earlier = [];
+                        }
+
+                        if (! $result->failed()) {
+                            $earlier[$key] = $result->payload;
+                        }
+                    }
 
                     $toolStep = Step::tool($call->id, $call->name, $args, $result->payload);
                     $conversation->record($toolStep);
@@ -234,6 +317,89 @@ class Agent
         }
 
         return $outcome;
+    }
+
+    /**
+     * The turn ran out of time: end it with the definition's time-limit
+     * line as the reply, so the person sees why and the stored history ends
+     * on an assistant message the next turn carries on from.
+     *
+     * @param  list<PlannedChange>  $planned
+     * @param  callable(array<string, mixed>): void  $emit
+     */
+    private function outOfTime(
+        AgentDefinition $definition,
+        ConversationStore $conversation,
+        ?Run $run,
+        array $planned,
+        int $promptTokens,
+        int $completionTokens,
+        ?SopVersion $sop,
+        callable $emit,
+        ?TurnDeadline $deadline,
+    ): AgentOutcome {
+        Log::info('AI turn stopped at its time limit', [
+            'domain' => $definition->domain(),
+            'elapsed_seconds' => $deadline === null ? null : round($deadline->elapsed(), 1),
+            'budget_seconds' => $deadline?->budgetSeconds,
+        ]);
+
+        $content = $definition->timeLimitMessage();
+
+        $step = Step::assistant($content);
+        $conversation->record($step);
+        $this->recordRunStep($run, $step);
+
+        $emit(['type' => 'message', 'content' => $content]);
+
+        $outcome = new AgentOutcome(AgentOutcome::TIME_LIMIT, $content, $planned, $promptTokens, $completionTokens, $run, $sop);
+
+        if ($run !== null) {
+            $this->recorder->finish($run, RunStatus::Incomplete, $content, $this->recommendation($planned, $content), $promptTokens, $completionTokens, $this->summary($definition, $outcome));
+        }
+
+        return $outcome;
+    }
+
+    /**
+     * Tool calls the model asked for that were not started before the
+     * turn's time ran out each get a result saying so: a stored assistant
+     * tool_calls message without its results would be refused on replay.
+     *
+     * @param  list<ToolCall>  $calls
+     */
+    private function recordNotRun(array $calls, ConversationStore $conversation, ?Run $run): void
+    {
+        foreach ($calls as $call) {
+            $step = Step::tool($call->id, $call->name, $call->args(), ['error' => self::NOT_RUN]);
+            $conversation->record($step);
+            $this->recordRunStep($run, $step);
+        }
+    }
+
+    /**
+     * The same tool with the same arguments, whatever the key order.
+     *
+     * @param  array<string, mixed>  $args
+     */
+    private static function callKey(string $name, array $args): string
+    {
+        return $name.':'.json_encode(self::canonical($args));
+    }
+
+    private static function canonical(mixed $value): mixed
+    {
+        if (! is_array($value)) {
+            return $value;
+        }
+
+        $value = array_map(self::canonical(...), $value);
+
+        if (! array_is_list($value)) {
+            ksort($value);
+        }
+
+        return $value;
     }
 
     /**
