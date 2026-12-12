@@ -74,6 +74,12 @@ return [
         // Tool-call round trips per user message before the turn gives up.
         'max_iterations' => (int) env('AI_MAX_TOOL_ITERATIONS', 10),
 
+        // Wall-clock seconds one turn may take before the loop ends it with
+        // a reply (AgentDefinition::timeBudgetSeconds()). 0 is no limit.
+        // An agent answering inside a web request sets this a few seconds
+        // under the server's limit (Octane's max_execution_time).
+        'time_budget_seconds' => (float) env('AI_TURN_TIME_BUDGET', 0),
+
         // Stored messages replayed into the model per turn.
         'history_window' => (int) env('AI_HISTORY_MESSAGES', 40),
     ],

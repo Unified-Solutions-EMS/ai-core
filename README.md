@@ -49,6 +49,7 @@ No new environment variables are required. `config/ai.php` reads the names apps 
 | `ai.token_caps` | `['default' => AI_DAILY_TOKEN_CAP, 'cad.dispatch' => …]`, keyed by domain |
 | `ai.phi.posture` | `AI_PHI_POSTURE`, then `CHAT_PHI_POSTURE` |
 | `ai.usage.enabled` | `AI_USAGE_ENABLED` (unset = on, except while running unit tests) |
+| `ai.agent.time_budget_seconds` | `AI_TURN_TIME_BUDGET` (seconds one turn may take; unset or 0 = no limit) |
 
 Apps that need `HasCompanyScope` on `ai_runs` / `ai_proposals` extend `Ledger\Run` / `Proposal\Proposal` and point `ai.models.run` / `ai.models.proposal` at the subclass.
 
@@ -72,6 +73,8 @@ $proposal = app(ProposalService::class)->draft('cad.dispatch', $outcome->plan('A
 - A tool that writes implements `WriteTool` (and optionally `DescribesChange`). By default it is never executed: the call is recorded as a `PlannedChange` for a proposal. An agent that must write directly overrides `allowDirectWrites()` to return true; even then `planMode: true` or a replay keeps writes planned, and running such an agent with `proposal:` throws. A run that wrote directly cannot be drafted into a proposal.
 - `tools()` is read once per run. A definition whose tool list can grow during a run (a tool that loads more tools) implements the `RefreshesTools` marker, and the loop re-reads `tools()` before every model call after the first.
 - Daily token cap: summed from the run ledger (replays excluded). A definition that does not record runs must implement `TracksTokenSpend` or set `dailyTokenCap()` to 0; otherwise `Agent::run()` throws a `LogicException` before sending anything. Call `Agent::assertRunnable($definition, $context)` in a test or at boot to catch it earlier.
+- Time limit: a turn answering inside a web request should end before the server stops it (Octane's `max_execution_time`). Give the definition a `timeBudgetSeconds()` (default `ai.agent.time_budget_seconds`, off) a few seconds under that limit, or pass `deadline: TurnDeadline::start(24)` to `run()` so several runs in one request share one clock. The loop then starts no model call or tool call that would not finish in time (judged from the longest model call and that tool's own earlier time in the turn, with 3 s and 1 s floors), gives the tool calls it did not start a "not run" result, records `timeLimitMessage()` as the reply (emitted as `message`, outcome `time_limit`, run `incomplete`), and the next message carries on from the stored history. While the turn runs, `TurnDeadline::current()` is its deadline: the OpenAI client cuts its timeout to the time left, and a tool making its own HTTP calls should do the same with `cap()`.
+- Repeated calls: a tool called again in the same turn with the same arguments (any key order) is not run again; the model gets the earlier result plus a `repeated_call` note. Failed results are run again, and a write tool that runs directly clears what is remembered.
 - `ConversationStore` is how an app keeps chat history in its own tables; `InMemoryConversation` serves one-shot agents.
 - Emitted events: `tool_call {name, label}`, `tool_result {name, ok, …ui}`, `message {content}`, `error {message}`.
 

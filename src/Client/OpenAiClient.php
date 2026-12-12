@@ -10,6 +10,7 @@ use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Throwable;
+use Unified\AiCore\Agent\TurnDeadline;
 use Unified\AiCore\Usage\CallUsage;
 use Unified\AiCore\Usage\UsageRecorder;
 use Unified\AiCore\Usage\UsageSample;
@@ -468,6 +469,16 @@ class OpenAiClient
     /**
      * @param  callable(PendingRequest): Response  $call
      */
+    /**
+     * Inside an agent turn with a time limit, a call ends by the turn's
+     * deadline (TurnDeadline), so it times out instead of outliving the
+     * request.
+     */
+    private function timeout(int $seconds): int
+    {
+        return TurnDeadline::current()?->cap($seconds) ?? $seconds;
+    }
+
     protected function send(callable $call, ?int $timeoutSeconds = null): Response
     {
         if (! $this->isConfigured()) {
@@ -476,7 +487,7 @@ class OpenAiClient
 
         $http = Http::withToken((string) config('ai.openai.api_key'))
             ->acceptJson()
-            ->timeout($timeoutSeconds ?? (int) config('ai.openai.timeout', 120))
+            ->timeout($this->timeout($timeoutSeconds ?? (int) config('ai.openai.timeout', 120)))
             ->connectTimeout((int) config('ai.openai.connect_timeout', 15))
             ->withHeaders(array_filter([
                 'OpenAI-Organization' => (string) config('ai.openai.organization', ''),
