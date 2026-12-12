@@ -49,8 +49,10 @@ use Unified\AiCore\Usage\UsageScope;
  *
  * Repeated calls: a tool called again in the same turn with the same
  * arguments is not run again; the model gets the earlier result with a
- * note saying so. Failed results are not reused, and a write tool that
- * runs clears what is remembered, since it may change what a read returns.
+ * note saying so. Failed results are not reused, a write tool that runs
+ * clears what is remembered (it may change what a read returns), and a
+ * tool marked AlwaysRuns (its answer depends on the turn so far) always
+ * runs.
  *
  * WriteTools are never executed by default: the call becomes a
  * PlannedChange on the outcome. Only a definition that returns true from
@@ -259,10 +261,11 @@ class Agent
 
                     $emit(['type' => 'tool_call', 'name' => $call->name, 'label' => $definition->toolLabel($call->name, $args)]);
 
-                    if (isset($earlier[$key])) {
+                    $tool = $tools[$call->name] ?? null;
+
+                    if (isset($earlier[$key]) && ! $tool instanceof AlwaysRuns) {
                         $result = new ToolResult([...$earlier[$key], 'repeated_call' => self::REPEATED_CALL]);
                     } else {
-                        $tool = $tools[$call->name] ?? null;
                         $started = $deadline?->now();
                         $result = $this->executeTool($definition, $tool, $call->name, $args, $toolContext, $directWrites, $planned);
 

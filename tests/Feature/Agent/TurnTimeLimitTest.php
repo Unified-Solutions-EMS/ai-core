@@ -9,9 +9,12 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Http;
 use Unified\AiCore\Agent\Agent;
+use Unified\AiCore\Agent\AgentContext;
 use Unified\AiCore\Agent\AgentOutcome;
+use Unified\AiCore\Agent\AlwaysRuns;
 use Unified\AiCore\Agent\InMemoryConversation;
 use Unified\AiCore\Agent\Step;
+use Unified\AiCore\Agent\ToolResult;
 use Unified\AiCore\Agent\TurnDeadline;
 use Unified\AiCore\Client\OpenAiClient;
 use Unified\AiCore\Ledger\Jobs\RegisterRunWithSso;
@@ -208,6 +211,40 @@ class TurnTimeLimitTest extends TestCase
 
         $repeat = json_decode(OpenAiFake::sentChatBodies()[2]['messages'][5]['content'], true);
         $this->assertSame(['done' => 7, 'repeated_call' => Agent::REPEATED_CALL], $repeat);
+    }
+
+    public function test_a_tool_marked_always_runs_runs_every_time(): void
+    {
+        $gate = new class implements AlwaysRuns
+        {
+            public int $calls = 0;
+
+            public function name(): string
+            {
+                return 'gate';
+            }
+
+            public function definition(): array
+            {
+                return ['description' => 'Turns the first call back.', 'parameters' => ['type' => 'object', 'properties' => []]];
+            }
+
+            public function execute(array $args, AgentContext $context): ToolResult
+            {
+                return new ToolResult(['passed' => ++$this->calls > 1]);
+            }
+        };
+        $this->definition->toolset[] = $gate;
+        OpenAiFake::chat([
+            OpenAiFake::toolCalls(['c1' => ['gate', []]]),
+            OpenAiFake::toolCalls(['c2' => ['gate', []]]),
+            OpenAiFake::message('Through.'),
+        ]);
+
+        $this->runTurn('Go', new InMemoryConversation, null);
+
+        $this->assertSame(2, $gate->calls);
+        $this->assertSame('{"passed":true}', OpenAiFake::sentChatBodies()[2]['messages'][5]['content']);
     }
 
     public function test_a_failed_call_is_run_again_when_repeated(): void
