@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace Unified\AiCore\Client;
 
 /**
- * The parts of a /chat/completions reply the platform uses.
+ * The parts of a /chat/completions reply the platform uses. A reply made
+ * over the Responses API (OpenAiClient::OVER_RESPONSES) also keeps its raw
+ * output items, which must go back with the tool results.
  */
 final readonly class ChatCompletion
 {
     /**
      * @param  list<ToolCall>  $toolCalls
+     * @param  list<array<string, mixed>>  $outputItems
      */
     public function __construct(
         public ?string $content,
@@ -18,6 +21,7 @@ final readonly class ChatCompletion
         public int $promptTokens,
         public int $completionTokens,
         public string $model,
+        public array $outputItems = [],
     ) {}
 
     /**

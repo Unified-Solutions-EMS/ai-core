@@ -44,6 +44,13 @@ abstract class AgentDefinition
         return (string) config('ai.openai.models.chat');
     }
 
+    /**
+     * How much the model may think before each step: none, low, medium,
+     * high (what the model accepts). Override it, with model(), to set one
+     * agent apart from the app's default; both may differ per instance.
+     * Anything but none or empty moves the run's model calls to the
+     * Responses API (see Agent), takes longer and costs more output tokens.
+     */
     public function reasoningEffort(): ?string
     {
         $effort = config('ai.openai.reasoning_effort');

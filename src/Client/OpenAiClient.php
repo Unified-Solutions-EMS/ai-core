@@ -45,6 +45,15 @@ class OpenAiClient
 
     public const PURPOSE_CAPTIONS = 'captions';
 
+    /**
+     * chat() option (never sent): make this call over the Responses API,
+     * the endpoint that takes a reasoning effort together with function
+     * tools. The agent loop sets it when the effort is on. An option rather
+     * than another method so a client that overrides chat() (devops: its
+     * token budget, images and `store: false`) keeps its say on these calls.
+     */
+    public const OVER_RESPONSES = 'over_responses';
+
     public function isConfigured(): bool
     {
         return (bool) config('ai.enabled', true) && filled(config('ai.openai.api_key'));
@@ -60,7 +69,7 @@ class OpenAiClient
      *
      * @param  list<array<string, mixed>>  $messages
      * @param  list<array<string, mixed>>  $tools
-     * @param  array<string, mixed>  $options  extra body keys (temperature, tool_choice, ...)
+     * @param  array<string, mixed>  $options  extra body keys (temperature, tool_choice, ...), or OVER_RESPONSES
      */
     public function chat(
         array $messages,
@@ -71,6 +80,12 @@ class OpenAiClient
     ): ChatCompletion {
         $model ??= $this->model(self::PURPOSE_CHAT);
         $effort = $reasoningEffort ?? config('ai.openai.reasoning_effort');
+
+        if (($options[self::OVER_RESPONSES] ?? false) === true) {
+            unset($options[self::OVER_RESPONSES]);
+
+            return $this->chatOverResponses($messages, $tools, $model, (string) $effort, $options);
+        }
 
         $body = ['model' => $model, 'messages' => $messages, ...$options];
 
@@ -93,6 +108,38 @@ class OpenAiClient
             $usage->inputTokens = $completion->promptTokens;
             $usage->outputTokens = $completion->completionTokens;
             $usage->cachedTokens = (int) ($json['usage']['prompt_tokens_details']['cached_tokens'] ?? 0);
+
+            return $completion;
+        });
+    }
+
+    /**
+     * The same conversation as chat(), sent to /responses. Nothing is kept
+     * at the vendor, so the encrypted reasoning is asked for and comes back
+     * on ChatCompletion::$outputItems.
+     *
+     * @param  list<array<string, mixed>>  $messages
+     * @param  list<array<string, mixed>>  $tools
+     * @param  array<string, mixed>  $options
+     */
+    private function chatOverResponses(array $messages, array $tools, string $model, string $effort, array $options): ChatCompletion
+    {
+        $body = $this->responsesBody(ResponsesTranslation::input($messages), null, null, $model, $effort, [
+            'store' => false,
+            'include' => ['reasoning.encrypted_content'],
+            ...$options,
+        ]);
+
+        if ($tools !== []) {
+            $body['tools'] = ResponsesTranslation::tools($tools);
+        }
+
+        return $this->metered(self::PURPOSE_CHAT, $model, function (CallUsage $usage) use ($body, $model): ChatCompletion {
+            $completion = ResponsesTranslation::completion($this->responsesReply($usage, $body, $model, null), $model);
+
+            if ($completion->content === null && ! $completion->hasToolCalls()) {
+                throw AiException::unreadable('no text and no tool call in reply');
+            }
 
             return $completion;
         });
@@ -176,6 +223,30 @@ class OpenAiClient
      */
     private function sendResponses(CallUsage $usage, array $body, string $model, ?int $timeoutSeconds): StructuredResponse
     {
+        $reply = $this->responsesReply($usage, $body, $model, $timeoutSeconds);
+        $text = $this->outputText($reply);
+
+        if ($text === null) {
+            throw AiException::unreadable('no text in reply (status '.json_encode($reply['status'] ?? 'completed').')');
+        }
+
+        return new StructuredResponse(
+            text: $text,
+            inputTokens: $usage->inputTokens,
+            outputTokens: $usage->outputTokens,
+            model: $usage->model,
+        );
+    }
+
+    /**
+     * Send one /responses call, note its usage, and return the reply unless
+     * it is a refusal, cut short or failed.
+     *
+     * @param  array<string, mixed>  $body
+     * @return array<string, mixed>
+     */
+    private function responsesReply(CallUsage $usage, array $body, string $model, ?int $timeoutSeconds): array
+    {
         $response = $this->timedSend(
             $usage,
             fn (PendingRequest $http): Response => $http->asJson()->post($this->url('responses'), $body),
@@ -189,6 +260,7 @@ class OpenAiClient
         $usage->inputTokens = (int) ($reply['usage']['input_tokens'] ?? 0);
         $usage->outputTokens = (int) ($reply['usage']['output_tokens'] ?? 0);
         $usage->cachedTokens = (int) ($reply['usage']['input_tokens_details']['cached_tokens'] ?? 0);
+        $usage->reasoningTokens = (int) ($reply['usage']['output_tokens_details']['reasoning_tokens'] ?? 0);
 
         foreach ($this->contentParts($reply) as $part) {
             if (($part['type'] ?? null) === 'refusal') {
@@ -206,18 +278,7 @@ class OpenAiClient
             throw AiException::unavailable('reply failed: '.json_encode($reply['error'] ?? null));
         }
 
-        $text = $this->outputText($reply);
-
-        if ($text === null) {
-            throw AiException::unreadable('no text in reply (status '.json_encode($status).')');
-        }
-
-        return new StructuredResponse(
-            text: $text,
-            inputTokens: $usage->inputTokens,
-            outputTokens: $usage->outputTokens,
-            model: $usage->model,
-        );
+        return $reply;
     }
 
     /**

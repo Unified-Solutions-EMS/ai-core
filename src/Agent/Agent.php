@@ -10,6 +10,7 @@ use Throwable;
 use Unified\AiCore\Client\AiException;
 use Unified\AiCore\Client\ChatCompletion;
 use Unified\AiCore\Client\OpenAiClient;
+use Unified\AiCore\Client\ResponsesTranslation;
 use Unified\AiCore\Client\ToolCall;
 use Unified\AiCore\Ledger\Run;
 use Unified\AiCore\Ledger\RunRecorder;
@@ -53,6 +54,15 @@ use Unified\AiCore\Usage\UsageScope;
  * clears what is remembered (it may change what a read returns), and a
  * tool marked AlwaysRuns (its answer depends on the turn so far) always
  * runs.
+ *
+ * Reasoning: when the run's effort (AgentDefinition::reasoningEffort(), or
+ * the configured default when that is null) is anything but none or empty,
+ * the model calls go over the Responses API, because /chat/completions
+ * refuses a reasoning effort together with function tools on newer models.
+ * The model's reasoning goes back to it with each tool result, for the
+ * length of this run; it is never stored, so the next turn replays the
+ * conversation without it. With the effort at none the calls are plain
+ * /chat/completions.
  *
  * WriteTools are never executed by default: the call becomes a
  * PlannedChange on the outcome. Only a definition that returns true from
@@ -186,6 +196,8 @@ class Agent
         ];
 
         $tools = $this->indexTools($definition->tools($toolContext));
+        $effort = $definition->reasoningEffort();
+        $options = $this->reasons($effort) ? [OpenAiClient::OVER_RESPONSES => true] : [];
         $planned = [];
         $promptTokens = 0;
         $completionTokens = 0;
@@ -213,7 +225,8 @@ class Agent
                         messages: $messages,
                         tools: $this->toolDefinitions($tools),
                         model: $definition->model(),
-                        reasoningEffort: $definition->reasoningEffort(),
+                        reasoningEffort: $effort,
+                        options: $options,
                     );
                 } catch (AiException $e) {
                     // The client's timeout was cut to the time left, so a
@@ -247,6 +260,7 @@ class Agent
                     'role' => 'assistant',
                     'content' => $completion->content ?? '',
                     'tool_calls' => $toolCalls,
+                    ...($completion->outputItems === [] ? [] : [ResponsesTranslation::OUTPUT_ITEMS => $completion->outputItems]),
                 ];
 
                 foreach ($completion->toolCalls as $index => $call) {
@@ -317,6 +331,11 @@ class Agent
         }
 
         return $outcome;
+    }
+
+    private function reasons(?string $effort): bool
+    {
+        return ! in_array($effort ?? config('ai.openai.reasoning_effort'), [null, '', 'none'], true);
     }
 
     /**

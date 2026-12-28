@@ -8,6 +8,10 @@ namespace Unified\AiCore\Usage;
  * One model call, as the `ai.request` usage metric records it. PHI-free
  * by construction: ids, counts and the model name only, never prompt
  * text, transcripts or file names.
+ *
+ * reasoningTokens are the part of outputTokens the model spent thinking
+ * (Responses API calls only); they are already inside outputTokens, so
+ * never add the two.
  */
 final readonly class UsageSample
 {
@@ -38,6 +42,7 @@ final readonly class UsageSample
         public ?int $localUserId = null,
         public ?int $ssoCompanyId = null,
         public ?int $ssoUserId = null,
+        public int $reasoningTokens = 0,
     ) {}
 
     /**
