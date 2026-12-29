@@ -105,7 +105,8 @@ final class OpenAiFake
 
     /**
      * Queue /responses replies in order: what an agent run with a reasoning
-     * effort calls. Build them with response() and responseToolCalls().
+     * effort or tool search calls. Build them with response(),
+     * responseToolCalls() and responseToolSearch().
      *
      * @param  list<array<string, mixed>>  $replies
      */
@@ -152,6 +153,52 @@ final class OpenAiFake
                 'output_tokens' => $outputTokens,
                 'output_tokens_details' => ['reasoning_tokens' => $reasoningTokens],
             ],
+        ];
+    }
+
+    /**
+     * A Responses API reply that searched for tools, loaded the ones it then
+     * called, and called them.
+     *
+     * @param  array<string, array<string, array{0: string, 1: array<string, mixed>}>>  $calls  namespace => (call id => [tool name, arguments])
+     * @return array<string, mixed>
+     */
+    public static function responseToolSearch(array $calls, int $inputTokens = 100, int $outputTokens = 50): array
+    {
+        $loaded = [];
+        $made = [];
+
+        foreach ($calls as $namespace => $inNamespace) {
+            $reply = self::responseToolCalls($inNamespace);
+
+            foreach (array_slice($reply['output'], 1) as $call) {
+                $made[] = [...$call, 'namespace' => $namespace];
+            }
+
+            $loaded[] = [
+                'type' => 'namespace',
+                'name' => $namespace,
+                'description' => '',
+                'tools' => array_map(
+                    fn (string $name): array => ['type' => 'function', 'name' => $name, 'defer_loading' => true],
+                    array_values(array_unique(array_column($inNamespace, 0))),
+                ),
+            ];
+        }
+
+        $searched = ['execution' => 'server', 'call_id' => null, 'status' => 'completed'];
+
+        return [
+            'id' => 'resp_fake',
+            'object' => 'response',
+            'status' => 'completed',
+            'model' => 'gpt-fake',
+            'output' => [
+                ['id' => 'tsc_fake', 'type' => 'tool_search_call', ...$searched, 'arguments' => ['paths' => array_keys($calls)]],
+                ['id' => 'tso_fake', 'type' => 'tool_search_output', ...$searched, 'tools' => $loaded],
+                ...$made,
+            ],
+            'usage' => ['input_tokens' => $inputTokens, 'output_tokens' => $outputTokens],
         ];
     }
 

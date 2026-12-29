@@ -20,6 +20,10 @@ final class CallUsage
 
     public int $reasoningTokens = 0;
 
+    public int $tools = 0;
+
+    public int $deferredTools = 0;
+
     public ?float $audioSeconds = null;
 
     public ?int $durationMs = null;
@@ -53,6 +57,8 @@ final class CallUsage
             ssoCompanyId: self::id($scope['sso_company_id'] ?? null),
             ssoUserId: self::id($scope['sso_user_id'] ?? null),
             reasoningTokens: $this->reasoningTokens,
+            tools: $this->tools,
+            deferredTools: $this->deferredTools,
         );
     }
 

@@ -12,6 +12,9 @@ namespace Unified\AiCore\Usage;
  * reasoningTokens are the part of outputTokens the model spent thinking
  * (Responses API calls only); they are already inside outputTokens, so
  * never add the two.
+ *
+ * tools are the functions the model could call from the start, and
+ * deferredTools the ones it could only search for (SearchesTools).
  */
 final readonly class UsageSample
 {
@@ -43,6 +46,8 @@ final readonly class UsageSample
         public ?int $ssoCompanyId = null,
         public ?int $ssoUserId = null,
         public int $reasoningTokens = 0,
+        public int $tools = 0,
+        public int $deferredTools = 0,
     ) {}
 
     /**

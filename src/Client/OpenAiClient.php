@@ -48,7 +48,8 @@ class OpenAiClient
     /**
      * chat() option (never sent): make this call over the Responses API,
      * the endpoint that takes a reasoning effort together with function
-     * tools. The agent loop sets it when the effort is on. An option rather
+     * tools, and the only one with tool search. The agent loop sets it when
+     * the effort is on or the definition SearchesTools. An option rather
      * than another method so a client that overrides chat() (devops: its
      * token budget, images and `store: false`) keeps its say on these calls.
      */
@@ -98,6 +99,7 @@ class OpenAiClient
         }
 
         return $this->metered(self::PURPOSE_CHAT, $model, function (CallUsage $usage) use ($body, $model): ChatCompletion {
+            $usage->tools = count($body['tools'] ?? []);
             $response = $this->timedSend($usage, fn (PendingRequest $http): Response => $http->asJson()->post($this->url('chat/completions'), $body));
 
             /** @var array<string, mixed> $json */
@@ -135,6 +137,7 @@ class OpenAiClient
         }
 
         return $this->metered(self::PURPOSE_CHAT, $model, function (CallUsage $usage) use ($body, $model): ChatCompletion {
+            [$usage->tools, $usage->deferredTools] = ResponsesTranslation::countTools($body['tools'] ?? []);
             $completion = ResponsesTranslation::completion($this->responsesReply($usage, $body, $model, null), $model);
 
             if ($completion->content === null && ! $completion->hasToolCalls()) {
