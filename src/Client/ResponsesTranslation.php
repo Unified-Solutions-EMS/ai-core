@@ -15,13 +15,19 @@ use stdClass;
  * are sent back exactly as they came, reasoning items first among them:
  * nothing is stored at the vendor (`store: false`), so the encrypted
  * reasoning only carries over to the next step if the caller returns it with
- * the tool results.
+ * the tool results. The same goes for what a hosted tool search loaded and
+ * for the `namespace` on a call to a tool found that way: the API refuses
+ * the call back without it. A stored call from an earlier run has neither
+ * and is accepted plain, because nothing is loaded yet at that point.
  *
  * @internal
  */
 final class ResponsesTranslation
 {
     public const OUTPUT_ITEMS = 'output_items';
+
+    /** The tool that lets the model search the namespaces beside it. */
+    public const TOOL_SEARCH = ['type' => 'tool_search'];
 
     /**
      * @param  list<array<string, mixed>>  $messages
@@ -67,19 +73,47 @@ final class ResponsesTranslation
 
     /**
      * `strict` is always sent: the Responses API turns strict schemas on by
-     * itself when it is left out, /chat/completions does not.
+     * itself when it is left out, /chat/completions does not. A namespace
+     * holds functions of its own; tool search goes as it is.
      *
      * @param  list<array<string, mixed>>  $tools
      * @return list<array<string, mixed>>
      */
     public static function tools(array $tools): array
     {
-        return array_map(fn (array $tool): array => [
-            'type' => 'function',
-            'strict' => false,
-            'parameters' => ['type' => 'object', 'properties' => new stdClass],
-            ...$tool['function'],
-        ], $tools);
+        return array_map(fn (array $tool): array => match ($tool['type'] ?? null) {
+            'namespace' => [...$tool, 'tools' => self::tools($tool['tools'])],
+            'tool_search' => $tool,
+            default => [
+                'type' => 'function',
+                'strict' => false,
+                'parameters' => ['type' => 'object', 'properties' => new stdClass],
+                ...$tool['function'],
+            ],
+        }, $tools);
+    }
+
+    /**
+     * How many functions the model can call from the start, and how many it
+     * has to search for.
+     *
+     * @param  list<array<string, mixed>>  $tools  as tools() returns them
+     * @return array{0: int, 1: int}
+     */
+    public static function countTools(array $tools): array
+    {
+        $upFront = 0;
+        $deferred = 0;
+
+        foreach ($tools as $tool) {
+            if ($tool['type'] === 'namespace') {
+                $deferred += count($tool['tools']);
+            } elseif ($tool['type'] === 'function') {
+                $upFront++;
+            }
+        }
+
+        return [$upFront, $deferred];
     }
 
     /**

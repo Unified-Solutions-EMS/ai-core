@@ -64,6 +64,13 @@ use Unified\AiCore\Usage\UsageScope;
  * conversation without it. With the effort at none the calls are plain
  * /chat/completions.
  *
+ * Tool search: a definition that SearchesTools and names at least one group
+ * of tools has its calls sent over the Responses API too, whatever the
+ * effort, with those tools deferred and the vendor's hosted tool search
+ * beside them. The model's searches happen inside a call; what it loaded
+ * goes back to it like its reasoning, for the length of the run. Once a run
+ * is on the Responses API it stays there.
+ *
  * WriteTools are never executed by default: the call becomes a
  * PlannedChange on the outcome. Only a definition that returns true from
  * allowDirectWrites() runs them, and never in plan mode, in a replay
@@ -197,7 +204,8 @@ class Agent
 
         $tools = $this->indexTools($definition->tools($toolContext));
         $effort = $definition->reasoningEffort();
-        $options = $this->reasons($effort) ? [OpenAiClient::OVER_RESPONSES => true] : [];
+        $namespaces = $this->toolNamespaces($definition, $toolContext);
+        $overResponses = $this->reasons($effort);
         $planned = [];
         $promptTokens = 0;
         $completionTokens = 0;
@@ -212,7 +220,11 @@ class Agent
             for ($iteration = 0; $iteration < $definition->maxIterations(); $iteration++) {
                 if ($iteration > 0 && $definition instanceof RefreshesTools) {
                     $tools = $this->indexTools($definition->tools($toolContext));
+                    $namespaces = $this->toolNamespaces($definition, $toolContext);
                 }
+
+                $toolDefinitions = $this->toolDefinitions($tools, $namespaces);
+                $overResponses = $overResponses || in_array(ResponsesTranslation::TOOL_SEARCH, $toolDefinitions, true);
 
                 if ($deadline !== null && ! $deadline->allowsModelCall()) {
                     return $outOfTime();
@@ -223,10 +235,10 @@ class Agent
                 try {
                     $completion = $this->client->chat(
                         messages: $messages,
-                        tools: $this->toolDefinitions($tools),
+                        tools: $toolDefinitions,
                         model: $definition->model(),
                         reasoningEffort: $effort,
-                        options: $options,
+                        options: $overResponses ? [OpenAiClient::OVER_RESPONSES => true] : [],
                     );
                 } catch (AiException $e) {
                     // The client's timeout was cut to the time left, so a
@@ -514,18 +526,61 @@ class Agent
     }
 
     /**
+     * @return list<ToolNamespace>
+     */
+    private function toolNamespaces(AgentDefinition $definition, AgentContext $context): array
+    {
+        return $definition instanceof SearchesTools ? $definition->toolNamespaces($context) : [];
+    }
+
+    /**
+     * Every tool as a function; with namespaces, the tools in none of them
+     * first, then each namespace with its tools deferred, then tool search.
+     * A name with no tool behind it, or already in an earlier namespace, is
+     * left out, and so is a namespace with nothing in it.
+     *
      * @param  array<string, Tool>  $tools
+     * @param  list<ToolNamespace>  $namespaces
      * @return list<array<string, mixed>>
      */
-    private function toolDefinitions(array $tools): array
+    private function toolDefinitions(array $tools, array $namespaces): array
     {
-        return array_values(array_map(fn (Tool $tool): array => [
+        $groups = [];
+
+        foreach ($namespaces as $namespace) {
+            $functions = [];
+
+            foreach ($namespace->tools as $name) {
+                if (isset($tools[$name])) {
+                    $functions[] = $this->functionDefinition($tools[$name], ['defer_loading' => true]);
+                    unset($tools[$name]);
+                }
+            }
+
+            if ($functions !== []) {
+                $groups[] = ['type' => 'namespace', 'name' => $namespace->name, 'description' => $namespace->description, 'tools' => $functions];
+            }
+        }
+
+        $upFront = array_values(array_map(fn (Tool $tool): array => $this->functionDefinition($tool), $tools));
+
+        return $groups === [] ? $upFront : [...$upFront, ...$groups, ResponsesTranslation::TOOL_SEARCH];
+    }
+
+    /**
+     * @param  array<string, mixed>  $extra
+     * @return array<string, mixed>
+     */
+    private function functionDefinition(Tool $tool, array $extra = []): array
+    {
+        return [
             'type' => 'function',
             'function' => [
                 'name' => $tool->name(),
                 ...$tool->definition(),
+                ...$extra,
             ],
-        ], $tools));
+        ];
     }
 
     private function exceededDailyCap(AgentDefinition $definition, AgentContext $context): ?int
