@@ -1,0 +1,165 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Unified\AiCore\Client;
+
+use stdClass;
+
+/**
+ * The agent loop's conversation, kept in the /chat/completions shape,
+ * written for and read from the Responses API.
+ *
+ * An assistant message made from a Responses reply carries that reply's own
+ * output items (ChatCompletion::$outputItems) under OUTPUT_ITEMS, and they
+ * are sent back exactly as they came, reasoning items first among them:
+ * nothing is stored at the vendor (`store: false`), so the encrypted
+ * reasoning only carries over to the next step if the caller returns it with
+ * the tool results.
+ *
+ * @internal
+ */
+final class ResponsesTranslation
+{
+    public const OUTPUT_ITEMS = 'output_items';
+
+    /**
+     * @param  list<array<string, mixed>>  $messages
+     * @return list<array<string, mixed>>
+     */
+    public static function input(array $messages): array
+    {
+        $input = [];
+
+        foreach ($messages as $message) {
+            if (is_array($message[self::OUTPUT_ITEMS] ?? null)) {
+                array_push($input, ...$message[self::OUTPUT_ITEMS]);
+
+                continue;
+            }
+
+            $role = (string) $message['role'];
+            $content = $message['content'] ?? '';
+
+            if ($role === 'tool') {
+                $input[] = ['type' => 'function_call_output', 'call_id' => $message['tool_call_id'], 'output' => $content];
+
+                continue;
+            }
+
+            // An assistant step that only called tools has no text to send.
+            if ($content !== '' || $role !== 'assistant') {
+                $input[] = ['role' => $role, 'content' => is_array($content) ? array_map(self::part(...), $content) : $content];
+            }
+
+            foreach ($message['tool_calls'] ?? [] as $call) {
+                $input[] = [
+                    'type' => 'function_call',
+                    'call_id' => $call['id'],
+                    'name' => $call['function']['name'],
+                    'arguments' => $call['function']['arguments'],
+                ];
+            }
+        }
+
+        return $input;
+    }
+
+    /**
+     * `strict` is always sent: the Responses API turns strict schemas on by
+     * itself when it is left out, /chat/completions does not.
+     *
+     * @param  list<array<string, mixed>>  $tools
+     * @return list<array<string, mixed>>
+     */
+    public static function tools(array $tools): array
+    {
+        return array_map(fn (array $tool): array => [
+            'type' => 'function',
+            'strict' => false,
+            'parameters' => ['type' => 'object', 'properties' => new stdClass],
+            ...$tool['function'],
+        ], $tools);
+    }
+
+    /**
+     * @param  array<string, mixed>  $reply
+     */
+    public static function completion(array $reply, string $requestedModel): ChatCompletion
+    {
+        $items = array_values(array_filter((array) ($reply['output'] ?? []), 'is_array'));
+        $calls = [];
+
+        foreach ($items as $item) {
+            if (($item['type'] ?? null) === 'function_call') {
+                $calls[] = new ToolCall((string) ($item['call_id'] ?? ''), (string) ($item['name'] ?? ''), (string) ($item['arguments'] ?? '{}'));
+            }
+        }
+
+        return new ChatCompletion(
+            content: self::text($items),
+            toolCalls: $calls,
+            promptTokens: (int) ($reply['usage']['input_tokens'] ?? 0),
+            completionTokens: (int) ($reply['usage']['output_tokens'] ?? 0),
+            model: is_string($reply['model'] ?? null) ? $reply['model'] : $requestedModel,
+            outputItems: $items,
+        );
+    }
+
+    /**
+     * The reply's text. A model may write working notes (phase
+     * "commentary") before the answer (phase "final_answer"): once there is
+     * an answer, only the answer is the reply.
+     *
+     * @param  list<array<string, mixed>>  $items
+     */
+    private static function text(array $items): ?string
+    {
+        $all = [];
+        $final = [];
+
+        foreach ($items as $item) {
+            if (($item['type'] ?? null) !== 'message') {
+                continue;
+            }
+
+            $text = implode('', array_map(
+                fn (mixed $part): string => is_array($part) && ($part['type'] ?? null) === 'output_text' ? (string) ($part['text'] ?? '') : '',
+                (array) ($item['content'] ?? []),
+            ));
+
+            if ($text === '') {
+                continue;
+            }
+
+            $all[] = $text;
+
+            if (($item['phase'] ?? null) === 'final_answer') {
+                $final[] = $text;
+            }
+        }
+
+        $texts = $final === [] ? $all : $final;
+
+        return $texts === [] ? null : implode("\n\n", $texts);
+    }
+
+    /**
+     * One part of a multi-part message (text and images).
+     *
+     * @param  array<string, mixed>  $part
+     * @return array<string, mixed>
+     */
+    private static function part(array $part): array
+    {
+        return match ($part['type'] ?? null) {
+            'text' => ['type' => 'input_text', 'text' => $part['text']],
+            'image_url' => [
+                'type' => 'input_image',
+                'image_url' => $part['image_url']['url'],
+                'detail' => $part['image_url']['detail'] ?? 'auto',
+            ],
+            default => $part,
+        };
+    }
+}

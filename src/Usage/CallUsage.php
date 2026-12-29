@@ -18,6 +18,8 @@ final class CallUsage
 
     public int $cachedTokens = 0;
 
+    public int $reasoningTokens = 0;
+
     public ?float $audioSeconds = null;
 
     public ?int $durationMs = null;
@@ -50,6 +52,7 @@ final class CallUsage
             localUserId: self::id($scope['local_user_id'] ?? null),
             ssoCompanyId: self::id($scope['sso_company_id'] ?? null),
             ssoUserId: self::id($scope['sso_user_id'] ?? null),
+            reasoningTokens: $this->reasoningTokens,
         );
     }
 

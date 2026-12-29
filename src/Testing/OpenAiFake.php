@@ -104,6 +104,71 @@ final class OpenAiFake
     }
 
     /**
+     * Queue /responses replies in order: what an agent run with a reasoning
+     * effort calls. Build them with response() and responseToolCalls().
+     *
+     * @param  list<array<string, mixed>>  $replies
+     */
+    public static function responses(array $replies): void
+    {
+        $sequence = Http::sequence();
+
+        foreach ($replies as $reply) {
+            $sequence->push($reply);
+        }
+
+        Http::fake(['*/responses' => $sequence]);
+    }
+
+    /**
+     * A Responses API reply that thought, then called tools.
+     *
+     * @param  array<string, array{0: string, 1: array<string, mixed>}>  $calls  call id => [tool name, arguments]
+     * @return array<string, mixed>
+     */
+    public static function responseToolCalls(array $calls, string $encryptedReasoning = 'encrypted-reasoning', int $inputTokens = 100, int $outputTokens = 50, int $reasoningTokens = 30): array
+    {
+        $output = [['id' => 'rs_fake', 'type' => 'reasoning', 'summary' => [], 'encrypted_content' => $encryptedReasoning]];
+
+        foreach ($calls as $id => [$name, $arguments]) {
+            $output[] = [
+                'id' => "fc_{$id}",
+                'type' => 'function_call',
+                'status' => 'completed',
+                'call_id' => (string) $id,
+                'name' => $name,
+                'arguments' => (string) json_encode((object) $arguments),
+            ];
+        }
+
+        return [
+            'id' => 'resp_fake',
+            'object' => 'response',
+            'status' => 'completed',
+            'model' => 'gpt-fake',
+            'output' => $output,
+            'usage' => [
+                'input_tokens' => $inputTokens,
+                'output_tokens' => $outputTokens,
+                'output_tokens_details' => ['reasoning_tokens' => $reasoningTokens],
+            ],
+        ];
+    }
+
+    /**
+     * Sent /responses requests' decoded bodies, in order.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function sentResponsesBodies(): array
+    {
+        return Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/responses'))
+            ->map(fn (array $pair): array => json_decode($pair[0]->body(), true) ?? [])
+            ->values()
+            ->all();
+    }
+
+    /**
      * Sent chat requests' decoded bodies, in order.
      *
      * @return list<array<string, mixed>>

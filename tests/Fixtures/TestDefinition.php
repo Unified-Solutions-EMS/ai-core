@@ -24,6 +24,10 @@ class TestDefinition extends AgentDefinition
 
     public ?string $template = null;
 
+    public ?string $effort = null;
+
+    public ?string $modelName = null;
+
     /** @var array<string, int>|null */
     public ?array $counts = null;
 
@@ -47,6 +51,16 @@ class TestDefinition extends AgentDefinition
     public function tools(AgentContext $context): array
     {
         return $this->toolset;
+    }
+
+    public function reasoningEffort(): ?string
+    {
+        return $this->effort ?? parent::reasoningEffort();
+    }
+
+    public function model(): string
+    {
+        return $this->modelName ?? parent::model();
     }
 
     public function sopDomain(): ?string
