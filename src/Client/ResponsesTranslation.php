@@ -39,7 +39,7 @@ final class ResponsesTranslation
 
         foreach ($messages as $message) {
             if (is_array($message[self::OUTPUT_ITEMS] ?? null)) {
-                array_push($input, ...$message[self::OUTPUT_ITEMS]);
+                array_push($input, ...array_map(self::replayed(...), $message[self::OUTPUT_ITEMS]));
 
                 continue;
             }
@@ -69,6 +69,55 @@ final class ResponsesTranslation
         }
 
         return $input;
+    }
+
+    /**
+     * Decoding a reply turns `{}` into `[]`, and the API refuses a tool whose
+     * parameters or properties come back as a list. A search returns the
+     * definitions it loaded, so a tool that takes no input broke the next step.
+     *
+     * @param  array<string, mixed>  $item
+     * @return array<string, mixed>
+     */
+    private static function replayed(array $item): array
+    {
+        return match ($item['type'] ?? null) {
+            'tool_search_output' => [...$item, 'tools' => array_map(self::loadedTool(...), (array) ($item['tools'] ?? []))],
+            'tool_search_call' => ($item['arguments'] ?? null) === [] ? [...$item, 'arguments' => new stdClass] : $item,
+            default => $item,
+        };
+    }
+
+    private static function loadedTool(mixed $tool): mixed
+    {
+        if (! is_array($tool)) {
+            return $tool;
+        }
+
+        if (is_array($tool['tools'] ?? null)) {
+            $tool['tools'] = array_map(self::loadedTool(...), $tool['tools']);
+        }
+
+        if (array_key_exists('parameters', $tool)) {
+            $tool['parameters'] = $tool['parameters'] === [] ? new stdClass : self::schema($tool['parameters']);
+        }
+
+        return $tool;
+    }
+
+    private static function schema(mixed $schema): mixed
+    {
+        if (! is_array($schema)) {
+            return $schema;
+        }
+
+        foreach ($schema as $key => $value) {
+            $schema[$key] = $value === [] && in_array($key, ['properties', 'patternProperties', '$defs', 'definitions', 'items', 'additionalProperties'], true)
+                ? new stdClass
+                : self::schema($value);
+        }
+
+        return $schema;
     }
 
     /**

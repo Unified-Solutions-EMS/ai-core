@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Unified\AiCore\Tests\Feature\Agent;
 
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Unified\AiCore\Agent\Agent;
 use Unified\AiCore\Agent\AgentOutcome;
@@ -134,6 +135,32 @@ class ToolSearchTest extends UsageTestCase
         ], $bodies[1]['input'], 'the call keeps its namespace, which the API asks for');
         $this->assertSame($bodies[0]['tools'], $bodies[1]['tools'], 'an unchanged list keeps the cached prefix');
         $this->assertStringNotContainsString('tool_search', serialize($conversation->steps()), 'a search is never stored');
+    }
+
+    public function test_a_found_tool_that_takes_no_input_goes_back_as_an_object(): void
+    {
+        $definition = $this->definition(namespaces: [new ToolNamespace('words', 'Say things back.', ['echo'])]);
+        $first = OpenAiFake::responseToolSearch(['words' => ['c1' => ['echo', ['text' => 'hello']]]]);
+        $first['output'][0]['arguments'] = [];
+        $first['output'][1]['tools'][0]['tools'] = [
+            ['type' => 'function', 'name' => 'echo', 'defer_loading' => true, 'parameters' => ['type' => 'object', 'properties' => [], 'required' => []]],
+            ['type' => 'function', 'name' => 'bare', 'defer_loading' => true, 'parameters' => []],
+            ['type' => 'function', 'name' => 'nested', 'defer_loading' => true, 'parameters' => ['type' => 'object', 'properties' => ['filter' => ['type' => 'object', 'properties' => []]]]],
+        ];
+        OpenAiFake::responses([$first, OpenAiFake::response('done')]);
+
+        $this->runAgent($definition);
+
+        $sent = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/responses'))->values()[1][0]->body();
+        $input = json_decode($sent)->input;
+        $search = array_values(array_filter($input, fn (object $item): bool => ($item->type ?? null) === 'tool_search_call'))[0];
+        $loaded = array_values(array_filter($input, fn (object $item): bool => ($item->type ?? null) === 'tool_search_output'))[0]->tools[0]->tools;
+
+        $this->assertEquals(new \stdClass, $search->arguments);
+        $this->assertEquals(new \stdClass, $loaded[0]->parameters->properties);
+        $this->assertSame([], $loaded[0]->parameters->required, 'a list stays a list');
+        $this->assertEquals(new \stdClass, $loaded[1]->parameters);
+        $this->assertEquals(new \stdClass, $loaded[2]->parameters->properties->filter->properties);
     }
 
     public function test_a_stored_call_to_a_deferred_tool_is_replayed_plain(): void
