@@ -194,6 +194,30 @@ class ReasoningTest extends UsageTestCase
         $this->assertSame('Medic 4.', $this->runAgent($this->definition('low'))->content);
     }
 
+    public function test_an_empty_answer_after_a_tool_call_ends_the_run(): void
+    {
+        $empty = OpenAiFake::response('');
+        $empty['output'][0]['phase'] = 'final_answer';
+        OpenAiFake::responses([OpenAiFake::responseToolCalls(['call_1' => ['echo', ['text' => 'hi']]]), $empty]);
+
+        $outcome = $this->runAgent($this->definition('low'));
+
+        $this->assertSame(AgentOutcome::ANSWERED, $outcome->status);
+        $this->assertSame('', $outcome->content);
+    }
+
+    public function test_a_reply_with_no_message_and_no_tool_call_is_unreadable(): void
+    {
+        $reply = OpenAiFake::response('x');
+        $reply['output'] = [['type' => 'reasoning', 'encrypted_content' => 'e']];
+        OpenAiFake::responses([$reply]);
+
+        $this->expectException(AiException::class);
+        $this->expectExceptionMessage('no text and no tool call in reply');
+
+        $this->runAgent($this->definition('low'));
+    }
+
     public function test_a_client_that_overrides_chat_still_shapes_the_call(): void
     {
         $client = new class extends OpenAiClient

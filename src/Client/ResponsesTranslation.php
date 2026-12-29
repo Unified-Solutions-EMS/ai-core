@@ -109,7 +109,10 @@ final class ResponsesTranslation
     /**
      * The reply's text. A model may write working notes (phase
      * "commentary") before the answer (phase "final_answer"): once there is
-     * an answer, only the answer is the reply.
+     * an answer, only the answer is the reply. A message with no text is
+     * still an answer (the model ends a turn that way when a tool's result
+     * is the reply), so it reads as '' and only a reply with no message at
+     * all has no text.
      *
      * @param  list<array<string, mixed>>  $items
      */
@@ -117,11 +120,14 @@ final class ResponsesTranslation
     {
         $all = [];
         $final = [];
+        $answered = false;
 
         foreach ($items as $item) {
             if (($item['type'] ?? null) !== 'message') {
                 continue;
             }
+
+            $answered = true;
 
             $text = implode('', array_map(
                 fn (mixed $part): string => is_array($part) && ($part['type'] ?? null) === 'output_text' ? (string) ($part['text'] ?? '') : '',
@@ -141,7 +147,11 @@ final class ResponsesTranslation
 
         $texts = $final === [] ? $all : $final;
 
-        return $texts === [] ? null : implode("\n\n", $texts);
+        if ($texts === []) {
+            return $answered ? '' : null;
+        }
+
+        return implode("\n\n", $texts);
     }
 
     /**
